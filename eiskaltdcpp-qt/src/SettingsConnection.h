@@ -17,6 +17,10 @@
 #include "ui_UISettingsConnection.h"
 #include "SettingsInterface.h"
 
+class QCheckBox;
+class QLineEdit;
+class QSpinBox;
+
 class SettingsConnection :
         public QWidget,
         private Ui::UISettingsConnection
@@ -34,9 +38,19 @@ protected:
 private slots:
     void slotToggleIncomming();
     void slotToggleOutgoing();
+    void slotPiaToggled(bool);
+    void slotPiaBrowse();
 
 private:
     void init();
+    void initPiaTab();
+    void okPiaTab();
+
+    // "PIA VPN" tab (built in code, see initPiaTab()).
+    QCheckBox *pia_enabled;
+    QCheckBox *pia_passive;
+    QLineEdit *pia_path;
+    QSpinBox  *pia_poll;
 
     bool validateIp(QString&);
     void showMsg(QString, QWidget* = nullptr);
