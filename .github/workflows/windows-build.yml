@@ -1,4 +1,4 @@
-# Builds the EiskaltDC++ Qt client for 64-bit Windows with MSYS2/MinGW.
+# Builds the EiskaltDC++ Qt client for 64-bit Windows with MSYS2 (UCRT64).
 #
 # Runs on every push (e.g. "Push origin" in GitHub Desktop) and can be run by
 # hand from the Actions tab ("Run workflow"). The finished program is attached
@@ -23,7 +23,7 @@ jobs:
 
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           pacboy: >-
             gcc:p cmake:p ninja:p
@@ -69,7 +69,7 @@ jobs:
           # Every other MinGW DLL the program and the Qt plugins need.
           for pass in 1 2 3; do
             find "$dir" -iname '*.exe' -o -iname '*.dll' | while read -r f; do
-              ldd "$f" | awk '/\/mingw64\/bin\//{print $3}'
+              ldd "$f" | awk '/\/ucrt64\/bin\//{print $3}'
             done | sort -u | while read -r dll; do
               cp -n "$dll" "$dir/" 2>/dev/null || true
             done
