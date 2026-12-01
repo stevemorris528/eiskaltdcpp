@@ -69,20 +69,80 @@ jobs:
           dir=$(dirname "$exe")
           echo "Program: $exe"
 
-          # Qt libraries and plugins.
-          deploy=$(command -v windeployqt-qt5 || command -v windeployqt)
-          "$deploy" --release --no-translations --compiler-runtime "$exe"
+          # Same layout as the official Windows packages
+          # (windows/install-deps.cmake): DLLs next to the program, Qt
+          # plugins in plugins/, and the project's qt.conf pointing there.
+          # windeployqt-qt5 is not used: in MSYS2 Qt5's qmake is named
+          # qmake-qt5.exe, and windeployqt looks for "qmake".
+          qtplugins="$MINGW_PREFIX/share/qt5/plugins"
+          test -f "$qtplugins/platforms/qwindows.dll"
+          mkdir -p "$dir/plugins"
+          for sub in audio bearer generic iconengines imageformats mediaservice \
+                     platforms platformthemes playlistformats printsupport styles; do
+            if [ -d "$qtplugins/$sub" ]; then cp -r "$qtplugins/$sub" "$dir/plugins/"; fi
+          done
+          # Only the SQLite driver; the others need database client DLLs.
+          mkdir -p "$dir/plugins/sqldrivers"
+          cp "$qtplugins/sqldrivers/qsqlite.dll" "$dir/plugins/sqldrivers/"
+          cp windows/qt.conf "$dir/"
 
-          # Every other MinGW DLL the program and the Qt plugins need.
-          for pass in 1 2 3; do
-            find "$dir" -iname '*.exe' -o -iname '*.dll' | while read -r f; do
-              ldd "$f" | awk '/\/ucrt64\/bin\//{print $3}'
-            done | sort -u | while read -r dll; do
-              cp -n "$dll" "$dir/" 2>/dev/null || true
-            done
+          # Copy every DLL the program and plugins import from MSYS2,
+          # repeating until nothing new is needed (DLLs import DLLs too).
+          imports() { objdump -p "$1" | sed -n 's/^\s*DLL Name: //p' | tr -d '\r'; }
+          while :; do
+            added=0
+            while read -r f; do
+              for name in $(imports "$f"); do
+                if [ ! -e "$dir/$name" ] && [ -f "$MINGW_PREFIX/bin/$name" ]; then
+                  cp "$MINGW_PREFIX/bin/$name" "$dir/"
+                  added=1
+                fi
+              done
+            done < <(find "$dir" -iname '*.exe' -o -iname '*.dll')
+            if [ $added -eq 0 ]; then break; fi
           done
 
-          ls "$dir"
+          # Check: every imported DLL must now be in the package or be part
+          # of Windows. Anything else would stop the program from starting.
+          sys=$(cygpath -u "$SYSTEMROOT")/System32
+          missing=""
+          while read -r f; do
+            for name in $(imports "$f"); do
+              case "${name,,}" in api-ms-win-*|ext-ms-*) continue;; esac
+              [ -e "$dir/$name" ] || [ -e "$sys/$name" ] || \
+                missing="$missing ${f#$dir/}->$name"
+            done
+          done < <(find "$dir" -iname '*.exe' -o -iname '*.dll')
+          if [ -n "$missing" ]; then
+            echo "::error title=Missing DLLs::$missing"
+            exit 1
+          fi
+
+          find "$dir" -maxdepth 1 -iname '*.dll' | sort
+          find "$dir/plugins" -type f | sort
+
+      # Uploaded before the launch test, so the download exists either way.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EiskaltDCpp-windows-x64
+          path: dist/EiskaltDC++
+
+      # Starts the packaged program with MSYS2 removed from PATH, so it can
+      # only use what is in the package. Still running after 30 seconds
+      # counts as a pass; exiting or crashing before that is a failure.
+      - name: Launch test
+        run: |
+          exe=$(find dist -iname 'EiskaltDC++.exe' | head -1)
+          cd "$(dirname "$exe")"
+          set +e
+          PATH="/c/Windows/System32:/c/Windows:/usr/bin" /usr/bin/timeout 30 ./EiskaltDC++.exe
+          rc=$?
+          set -e
+          if [ $rc -ne 124 ]; then
+            echo "::error title=Launch test failed::EiskaltDC++.exe exited early with code $rc"
+            exit 1
+          fi
+          echo "EiskaltDC++.exe was still running after 30 seconds."
 
       # Puts the errors on the run's summary page, so they can be read without
       # opening the full log. GitHub shows at most 10 per step, so several
@@ -100,8 +160,3 @@ jobs:
             [ -s "$c" ] || continue
             echo "::error title=build errors::$(paste -sd '\n' "$c" | sed ':a;N;$!ba;s/\n/%0A/g')"
           done
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: EiskaltDCpp-windows-x64
-          path: dist/EiskaltDC++
