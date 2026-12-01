@@ -1,0 +1,163 @@
+# Builds the EiskaltDC++ Qt client for 64-bit Windows with MSYS2 (UCRT64).
+#
+# Runs on every push (e.g. "Push origin" in GitHub Desktop) and can be run by
+# hand from the Actions tab ("Run workflow"). The finished program is attached
+# to the run as "EiskaltDCpp-windows-x64" - download it, unzip, and run
+# EiskaltDC++.exe from the unzipped folder.
+
+name: Windows build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: >-
+            gcc:p cmake:p ninja:p
+            qt5-base:p qt5-tools:p qt5-multimedia:p
+            openssl:p bzip2:p zlib:p libiconv:p
+            gettext-runtime:p gettext-tools:p
+            pcre:p libidn:p miniupnpc:p
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_INSTALL_PREFIX="$PWD/dist/EiskaltDC++" \
+            -DSHARE_DIR=resources \
+            -DUSE_QT=OFF -DUSE_QT5=ON \
+            -DUSE_QT_SQLITE=ON -DUSE_QT_QML=OFF -DUSE_JS=OFF \
+            -DDBUS_NOTIFY=OFF \
+            -DUSE_ASPELL=OFF \
+            -DLUA_SCRIPT=OFF -DWITH_LUASCRIPTS=OFF \
+            -DUSE_MINIUPNP=ON -DPERL_REGEX=ON -DUSE_IDNA=ON \
+            -DNO_UI_DAEMON=OFF -DJSONRPC_DAEMON=OFF \
+            -DWITH_SOUNDS=ON -DWITH_EXAMPLES=OFF \
+            -DUSE_CCACHE=OFF 2>&1 | tee configure.log
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: Build
+        run: |
+          # -k 0: keep going after a failure, so one run shows every error.
+          cmake --build build --parallel -- -k 0 2>&1 | tee build.log
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: Install and collect DLLs
+        run: |
+          # If any command here fails, name it on the run's summary page.
+          trap 'echo "::error title=Install step failed::line $LINENO: $BASH_COMMAND"' ERR
+
+          cmake --install build
+          exe=$(find dist -iname 'EiskaltDC++.exe' | head -1)
+          if [ -z "$exe" ]; then
+            echo "::error title=Program not found::$(find dist -iname '*.exe' | tr '\n' ' ')"
+            exit 1
+          fi
+          dir=$(dirname "$exe")
+          echo "Program: $exe"
+
+          # Same layout as the official Windows packages
+          # (windows/install-deps.cmake): DLLs next to the program, Qt
+          # plugins in plugins/, and the project's qt.conf pointing there.
+          # windeployqt-qt5 is not used: in MSYS2 Qt5's qmake is named
+          # qmake-qt5.exe, and windeployqt looks for "qmake".
+          qtplugins="$MINGW_PREFIX/share/qt5/plugins"
+          test -f "$qtplugins/platforms/qwindows.dll"
+          mkdir -p "$dir/plugins"
+          for sub in audio bearer generic iconengines imageformats mediaservice \
+                     platforms platformthemes playlistformats printsupport styles; do
+            if [ -d "$qtplugins/$sub" ]; then cp -r "$qtplugins/$sub" "$dir/plugins/"; fi
+          done
+          # Only the SQLite driver; the others need database client DLLs.
+          mkdir -p "$dir/plugins/sqldrivers"
+          cp "$qtplugins/sqldrivers/qsqlite.dll" "$dir/plugins/sqldrivers/"
+          cp windows/qt.conf "$dir/"
+
+          # Copy every DLL the program and plugins import from MSYS2,
+          # repeating until nothing new is needed (DLLs import DLLs too).
+          imports() { objdump -p "$1" | sed -n 's/^\s*DLL Name: //p' | tr -d '\r'; }
+          while :; do
+            added=0
+            while read -r f; do
+              for name in $(imports "$f"); do
+                if [ ! -e "$dir/$name" ] && [ -f "$MINGW_PREFIX/bin/$name" ]; then
+                  cp "$MINGW_PREFIX/bin/$name" "$dir/"
+                  added=1
+                fi
+              done
+            done < <(find "$dir" -iname '*.exe' -o -iname '*.dll')
+            if [ $added -eq 0 ]; then break; fi
+          done
+
+          # Check: every imported DLL must now be in the package or be part
+          # of Windows. Anything else would stop the program from starting.
+          sys=$(cygpath -u "$SYSTEMROOT")/System32
+          missing=""
+          while read -r f; do
+            for name in $(imports "$f"); do
+              case "${name,,}" in api-ms-win-*|ext-ms-*) continue;; esac
+              [ -e "$dir/$name" ] || [ -e "$sys/$name" ] || \
+                missing="$missing ${f#$dir/}->$name"
+            done
+          done < <(find "$dir" -iname '*.exe' -o -iname '*.dll')
+          if [ -n "$missing" ]; then
+            echo "::error title=Missing DLLs::$missing"
+            exit 1
+          fi
+
+          find "$dir" -maxdepth 1 -iname '*.dll' | sort
+          find "$dir/plugins" -type f | sort
+
+      # Uploaded before the launch test, so the download exists either way.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EiskaltDCpp-windows-x64
+          path: dist/EiskaltDC++
+
+      # Starts the packaged program with MSYS2 removed from PATH, so it can
+      # only use what is in the package. Still running after 30 seconds
+      # counts as a pass; exiting or crashing before that is a failure.
+      - name: Launch test
+        run: |
+          exe=$(find dist -iname 'EiskaltDC++.exe' | head -1)
+          cd "$(dirname "$exe")"
+          set +e
+          PATH="/c/Windows/System32:/c/Windows:/usr/bin" /usr/bin/timeout 30 ./EiskaltDC++.exe
+          rc=$?
+          set -e
+          if [ $rc -ne 124 ]; then
+            echo "::error title=Launch test failed::EiskaltDC++.exe exited early with code $rc"
+            exit 1
+          fi
+          echo "EiskaltDC++.exe was still running after 30 seconds."
+
+      # Puts the errors on the run's summary page, so they can be read without
+      # opening the full log. GitHub shows at most 10 per step, so several
+      # error lines are packed into each one.
+      - name: Show errors
+        if: failure()
+        run: |
+          {
+            [ -f configure.log ] && grep -E -A3 'CMake Error' configure.log
+            [ -f build.log ] && grep -E 'error:|undefined reference|ld returned|FAILED:' build.log \
+              | grep -v '^FAILED:' | awk '!seen[$0]++'
+          } | sed 's/%/%25/g' | cut -c1-400 | head -n 60 > errors.txt || true
+          split -l 6 errors.txt chunk.
+          for c in chunk.*; do
+            [ -s "$c" ] || continue
+            echo "::error title=build errors::$(paste -sd '\n' "$c" | sed ':a;N;$!ba;s/\n/%0A/g')"
+          done

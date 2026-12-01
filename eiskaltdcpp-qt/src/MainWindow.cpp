@@ -71,6 +71,7 @@
 #include "ActionCustomizer.h"
 #include "MultiLineToolBar.h"
 #include "SearchBlacklist.h"
+#include "PiaPortSync.h"
 #include "QueuedUsers.h"
 #ifdef FREE_SPACE_BAR_C
 #include "extra/freespace.h"
@@ -265,6 +266,10 @@ MainWindow::MainWindow (QWidget *parent):
 
     startSocket(false);
 
+    // Keep the listening port in step with PIA's forwarded port, if enabled.
+    PiaPortSync::newInstance();
+    PiaPortSync::getInstance()->reload();
+
     setStatusMessage(tr("Ready"));
 
     TransferView::newInstance();
@@ -301,6 +306,8 @@ HashProgress* MainWindow::progress_dialog() {
 }
 
 MainWindow::~MainWindow(){
+    PiaPortSync::deleteInstance();
+
     LogManager::getInstance()->removeListener(this);
     TimerManager::getInstance()->removeListener(this);
     QueueManager::getInstance()->removeListener(this);

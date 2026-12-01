@@ -9,6 +9,7 @@
 
 #include "SettingsConnection.h"
 #include "MainWindow.h"
+#include "PiaPortSync.h"
 #include "WulforSettings.h"
 #include "WulforUtil.h"
 
@@ -20,6 +21,15 @@
 #include <QRadioButton>
 #include <QList>
 #include <QMessageBox>
+#include <QCheckBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QVBoxLayout>
 
 #ifndef IPTOS_TOS_MASK
 #define	IPTOS_TOS_MASK		0x1E
@@ -53,6 +63,75 @@ SettingsConnection::SettingsConnection( QWidget *parent):
     setupUi(this);
 
     init();
+    initPiaTab();
+}
+
+void SettingsConnection::initPiaTab(){
+    QWidget *tab = new QWidget(tabWidget);
+    QVBoxLayout *vbox = new QVBoxLayout(tab);
+
+    pia_enabled = new QCheckBox(tr("Use the port forwarded by Private Internet Access (PIA)"), tab);
+    vbox->addWidget(pia_enabled);
+
+    QLabel *info = new QLabel(tr(
+        "While this is on, EiskaltDC++ asks PIA for its forwarded port and keeps the TCP "
+        "and UDP port on the Settings tab set to it, following it when PIA reconnects "
+        "and changes the port. All other connection settings stay as you set them.\n\n"
+        "Turn on \"Enable Port Forwarding\" in PIA's settings."), tab);
+    info->setWordWrap(true);
+    vbox->addWidget(info);
+
+    QFormLayout *form = new QFormLayout();
+
+    QHBoxLayout *pathRow = new QHBoxLayout();
+    pia_path = new QLineEdit(tab);
+    pia_path->setPlaceholderText(tr("Found automatically"));
+    QPushButton *browse = new QPushButton(tr("Browse..."), tab);
+    pathRow->addWidget(pia_path);
+    pathRow->addWidget(browse);
+    form->addRow(tr("piactl location:"), pathRow);
+
+    pia_poll = new QSpinBox(tab);
+    pia_poll->setRange(3, 3600);
+    pia_poll->setSuffix(tr(" s"));
+    form->addRow(tr("Check PIA every:"), pia_poll);
+
+    vbox->addLayout(form);
+
+    QString found = PiaPortSync::findPiaCtl();
+    QLabel *detected = new QLabel(found.isEmpty()
+                                  ? tr("piactl was not found in the usual places; set its location above.")
+                                  : tr("Found piactl at: %1").arg(found), tab);
+    detected->setWordWrap(true);
+    detected->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    vbox->addWidget(detected);
+
+    vbox->addStretch(1);
+
+    tabWidget->addTab(tab, tr("PIA VPN"));
+
+    pia_enabled->setChecked(WBGET(WB_PIA_SYNC_ENABLED, false));
+    pia_path->setText(WSGET(WS_PIA_SYNC_PIACTL_PATH));
+    pia_poll->setValue(qBound(3, WIGET(WI_PIA_SYNC_POLL_SECONDS, 10), 3600));
+
+    connect(browse, SIGNAL(clicked()), this, SLOT(slotPiaBrowse()));
+}
+
+void SettingsConnection::slotPiaBrowse(){
+    QString start = pia_path->text().isEmpty() ? PiaPortSync::findPiaCtl() : pia_path->text();
+    QString file = QFileDialog::getOpenFileName(this, tr("Select piactl"), start);
+    if (!file.isEmpty())
+        pia_path->setText(QDir::toNativeSeparators(file));
+}
+
+void SettingsConnection::okPiaTab(){
+    WBSET(WB_PIA_SYNC_ENABLED, pia_enabled->isChecked());
+    WSSET(WS_PIA_SYNC_PIACTL_PATH, pia_path->text().trimmed());
+    WISET(WI_PIA_SYNC_POLL_SECONDS, pia_poll->value());
+
+    // Apply now, and re-assert the PIA port in case this dialog just wrote
+    // back an older one.
+    PiaPortSync::getInstance()->reload();
 }
 
 bool SettingsConnection::eventFilter(QObject *obj, QEvent *e){
@@ -63,6 +142,9 @@ bool SettingsConnection::eventFilter(QObject *obj, QEvent *e){
 }
 
 void SettingsConnection::ok(){
+    // First, because the rest of ok() can return early. The PIA check it
+    // triggers is queued, so it runs after the settings below are written.
+    okPiaTab();
 
     bool active = !radioButton_PASSIVE->isChecked();
     SettingsManager *SM = SettingsManager::getInstance();
