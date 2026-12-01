@@ -194,17 +194,21 @@ void PiaPortSync::finishQuery(bool ok, const QString &value) {
 }
 
 void PiaPortSync::applyPort(int port) {
-    // Only the TCP and UDP port settings are written. Nothing else in the
-    // client is touched.
-    if (SETTING(TCP_PORT) == port && SETTING(UDP_PORT) == port)
+    // Only the TCP, UDP and TLS port settings are written. Nothing else in
+    // the client is touched. TLS is the PIA port + 1, the same as the
+    // client's own Preferences OK button does when TLS equals TCP.
+    const int tls = port + 1;
+    if (SETTING(TCP_PORT) == port && SETTING(UDP_PORT) == port && SETTING(TLS_PORT) == tls)
         return;
 
     SettingsManager *SM = SettingsManager::getInstance();
     SM->set(SettingsManager::TCP_PORT, port);
     SM->set(SettingsManager::UDP_PORT, port);
+    SM->set(SettingsManager::TLS_PORT, tls);
     SM->save();
 
-    log(tr("TCP and UDP port set to PIA's forwarded port %1 and saved.").arg(port));
+    log(tr("TCP and UDP port set to PIA's forwarded port %1, TLS port to %2, and saved.")
+        .arg(port).arg(tls));
 }
 
 void PiaPortSync::log(const QString &msg) {
