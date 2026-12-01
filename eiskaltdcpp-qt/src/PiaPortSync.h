@@ -14,7 +14,7 @@
 // Private Internet Access assigns one forwarded port (TCP and UDP) that can
 // change every time the VPN reconnects. This class asks PIA's command-line
 // tool (piactl) for that port and keeps the client's TCP and UDP port
-// settings equal to it, re-opening the listening sockets when it changes.
+// settings equal to it, saving them when it changes.
 // It changes nothing else: connection mode, external IP, auto-detection and
 // all other connection settings stay as the user set them.
 

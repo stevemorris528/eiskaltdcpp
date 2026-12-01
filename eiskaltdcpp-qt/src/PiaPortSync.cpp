@@ -11,12 +11,7 @@
 #include "WulforSettings.h"
 #include "WulforUtil.h"
 
-#include "dcpp/ClientManager.h"
-#include "dcpp/ConnectionManager.h"
-#include "dcpp/ConnectivityManager.h"
-#include "dcpp/Exception.h"
 #include "dcpp/LogManager.h"
-#include "dcpp/SearchManager.h"
 #include "dcpp/SettingsManager.h"
 #include "dcpp/Util.h"
 
@@ -199,67 +194,17 @@ void PiaPortSync::finishQuery(bool ok, const QString &value) {
 }
 
 void PiaPortSync::applyPort(int port) {
-    // With automatic detection on, the client chooses its own ports and
-    // ignores the port settings. That is the user's choice; just say so.
-    if (BOOLSETTING(AUTO_DETECT_CONNECTION)) {
-        logOnce(tr("PIA's forwarded port is %1, but \"Auto detect connection\" is on, so "
-                   "the client picks its own ports. Turn it off in Preferences > Connection "
-                   "to use the PIA port.").arg(port));
+    // Only the TCP and UDP port settings are written. Nothing else in the
+    // client is touched.
+    if (SETTING(TCP_PORT) == port && SETTING(UDP_PORT) == port)
         return;
-    }
-
-    const string portStr = Util::toString(port);
-    const bool active = ClientManager::getInstance()->isActive();
-    const bool settingsMatch = SETTING(TCP_PORT) == port && SETTING(UDP_PORT) == port;
-    // In passive mode the client doesn't listen at all, so there is nothing
-    // to compare against.
-    const bool listening = !active ||
-            (ConnectionManager::getInstance()->getPort() == portStr &&
-             SearchManager::getInstance()->getPort() == portStr);
-
-    const QString inUse = tr("forwarded port %1 is the TCP and UDP port.").arg(port);
-
-    if (settingsMatch && listening) {
-        logOnce(inUse);
-        return;
-    }
 
     SettingsManager *SM = SettingsManager::getInstance();
     SM->set(SettingsManager::TCP_PORT, port);
     SM->set(SettingsManager::UDP_PORT, port);
     SM->save();
 
-    // Same steps as MainWindow::startSocket(true): re-open the ports (in the
-    // connection mode the user chose) and tell connected hubs. Errors go to
-    // the log instead of a message box, since nobody may be at the computer.
-    ConnectivityManager::getInstance()->updateLast();
-    try {
-        ConnectivityManager::getInstance()->setup(true);
-    } catch (const Exception &e) {
-        log(tr("could not open the %1 port.").arg(_q(e.getError())));
-    }
-    ClientManager::getInstance()->infoUpdated();
-
-    if (!active) {
-        log(tr("set the TCP and UDP port to PIA's forwarded port %1. Passive mode is "
-               "selected, so the client is not listening on it.").arg(port));
-        lastLogged = inUse;
-        return;
-    }
-
-    const bool tcpOk = ConnectionManager::getInstance()->getPort() == portStr;
-    const bool udpOk = SearchManager::getInstance()->getPort() == portStr;
-
-    if (tcpOk && udpOk) {
-        log(tr("set the TCP and UDP port to PIA's forwarded port %1; hubs updated.").arg(port));
-        lastLogged = inUse; // don't repeat "is the port" on the next check
-    } else {
-        log(tr("set port %1, but the client is not listening on it (TCP %2, UDP %3). "
-               "Will retry.")
-            .arg(port)
-            .arg(tcpOk ? tr("ok") : tr("failed"))
-            .arg(udpOk ? tr("ok") : tr("failed")));
-    }
+    log(tr("TCP and UDP port set to PIA's forwarded port %1 and saved.").arg(port));
 }
 
 void PiaPortSync::log(const QString &msg) {
