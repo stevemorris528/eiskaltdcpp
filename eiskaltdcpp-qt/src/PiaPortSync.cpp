@@ -21,7 +21,7 @@
 #include "dcpp/Util.h"
 
 #include <QFileInfo>
-#include <QHostAddress>
+#include <QStringList>
 #include <QtGlobal>
 #if QT_VERSION >= 0x050000
 #include <QStandardPaths>
@@ -32,19 +32,13 @@ using namespace dcpp;
 namespace {
 // How long one piactl call may take before it is abandoned.
 const int PIACTL_TIMEOUT_MS = 15000;
-// How long PIA may be without a forwarded port before switching to passive
-// mode. Short gaps happen on every reconnect and are ignored.
-const qint64 PASSIVE_GRACE_MS = 60000;
 const int DEFAULT_POLL_SECONDS = 10;
 }
 
 PiaPortSync::PiaPortSync() :
     proc(new QProcess(this)),
-    current(Query::None),
-    enabled(false),
-    passiveFallback(true),
-    portQueryOk(false),
-    wentPassive(false)
+    querying(false),
+    enabled(false)
 {
     connect(&pollTimer, SIGNAL(timeout()), this, SLOT(poll()));
 
@@ -65,7 +59,7 @@ PiaPortSync::PiaPortSync() :
 PiaPortSync::~PiaPortSync() {
     pollTimer.stop();
     timeoutTimer.stop();
-    current = Query::None;
+    querying = false;
 
     if (proc->state() != QProcess::NotRunning) {
         proc->disconnect(this);
@@ -104,7 +98,6 @@ QString PiaPortSync::findPiaCtl() {
 
 void PiaPortSync::reload() {
     enabled = WBGET(WB_PIA_SYNC_ENABLED, false);
-    passiveFallback = WBGET(WB_PIA_SYNC_PASSIVE_FALLBACK, true);
 
     const QString configured = WSGET(WS_PIA_SYNC_PIACTL_PATH).trimmed();
     piactl = configured.isEmpty() ? findPiaCtl() : configured;
@@ -117,19 +110,16 @@ void PiaPortSync::reload() {
 
         pollTimer.stop();
         timeoutTimer.stop();
-        current = Query::None;
+        querying = false;
         if (proc->state() != QProcess::NotRunning)
             proc->kill();
-
-        noPortSince.invalidate();
-        wentPassive = false;
         return;
     }
 
     if (piactl.isEmpty() || !QFileInfo(piactl).isFile()) {
         pollTimer.stop();
         logOnce(tr("piactl was not found. Install PIA, or set the location of piactl "
-                   "in Preferences > Connection."));
+                   "in Preferences > Connection > PIA VPN."));
         return;
     }
 
@@ -146,30 +136,18 @@ void PiaPortSync::recheck() {
 }
 
 void PiaPortSync::poll() {
-    if (!enabled || current != Query::None || proc->state() != QProcess::NotRunning)
+    if (!enabled || querying || proc->state() != QProcess::NotRunning)
         return;
 
-    rawPort.clear();
-    rawVpnIp.clear();
-    portQueryOk = false;
-
-    startQuery(Query::Port);
-}
-
-void PiaPortSync::startQuery(Query q) {
-    current = q;
-
-    QStringList args;
-    args << "get" << (q == Query::Port ? "portforward" : "vpnip");
-
-    proc->start(piactl, args);
+    querying = true;
+    proc->start(piactl, QStringList() << "get" << "portforward");
     timeoutTimer.start(PIACTL_TIMEOUT_MS);
 }
 
 void PiaPortSync::slotProcessFinished(int exitCode, QProcess::ExitStatus status) {
     timeoutTimer.stop();
 
-    if (current == Query::None) {
+    if (!querying) {
         proc->readAll(); // a call we abandoned; discard it
         return;
     }
@@ -186,7 +164,7 @@ void PiaPortSync::slotProcessFinished(int exitCode, QProcess::ExitStatus status)
 
 void PiaPortSync::slotProcessError(QProcess::ProcessError error) {
     // Every other error is followed by finished(); only a failed start isn't.
-    if (error != QProcess::FailedToStart || current == Query::None)
+    if (error != QProcess::FailedToStart || !querying)
         return;
 
     timeoutTimer.stop();
@@ -195,146 +173,75 @@ void PiaPortSync::slotProcessError(QProcess::ProcessError error) {
 
 void PiaPortSync::slotProcessTimeout() {
     logOnce(tr("piactl did not answer within %1 seconds.").arg(PIACTL_TIMEOUT_MS / 1000));
-    proc->kill(); // finished() follows and ends this poll round
+    proc->kill(); // finished() follows and ends this check
 }
 
 void PiaPortSync::finishQuery(bool ok, const QString &value) {
-    if (current == Query::Port) {
-        portQueryOk = ok;
-        rawPort = value;
+    querying = false;
 
-        if (!ok) {
-            current = Query::None;
-            handleNoPort(tr("could not ask PIA for the forwarded port. Check that PIA is running "
-                            "(or that \"piactl background enable\" has been run)."));
-            return;
-        }
-
-        startQuery(Query::VpnIp);
+    if (!ok) {
+        logOnce(tr("could not ask PIA for the forwarded port. Check that PIA is running "
+                   "(or that \"piactl background enable\" has been run)."));
         return;
     }
 
-    if (current == Query::VpnIp) {
-        rawVpnIp = ok ? value : QString();
-        current = Query::None;
-        evaluate();
-    }
-}
-
-void PiaPortSync::evaluate() {
     bool isNumber = false;
-    const int port = rawPort.toInt(&isNumber);
-    const bool havePort = isNumber && port >= 1 && port <= 65535;
-
-    QString vpnIp;
-    QHostAddress addr;
-    if (addr.setAddress(rawVpnIp) && addr.protocol() == QAbstractSocket::IPv4Protocol)
-        vpnIp = rawVpnIp;
-
-    if (!havePort) {
-        // PIA reports Inactive, Attempting, Failed or Unavailable.
-        handleNoPort(tr("PIA has no forwarded port right now (PIA says \"%1\"). Waiting.")
-                     .arg(rawPort.isEmpty() ? tr("nothing") : rawPort));
+    const int port = value.toInt(&isNumber);
+    if (!isNumber || port < 1 || port > 65535) {
+        // PIA reports Inactive, Attempting, Failed or Unavailable. Leave the
+        // current port alone until PIA has one again.
+        logOnce(tr("PIA has no forwarded port right now (PIA says \"%1\"). Waiting.")
+                .arg(value.isEmpty() ? tr("nothing") : value));
         return;
     }
 
-    noPortSince.invalidate();
-    applyPort(port, vpnIp);
+    applyPort(port);
 }
 
-void PiaPortSync::handleNoPort(const QString &why) {
-    if (!noPortSince.isValid())
-        noPortSince.start();
+void PiaPortSync::applyPort(int port) {
+    // With automatic detection on, the client chooses its own ports and
+    // ignores the port settings. That is the user's choice; just say so.
+    if (BOOLSETTING(AUTO_DETECT_CONNECTION)) {
+        logOnce(tr("PIA's forwarded port is %1, but \"Auto detect connection\" is on, so "
+                   "the client picks its own ports. Turn it off in Preferences > Connection "
+                   "to use the PIA port.").arg(port));
+        return;
+    }
 
-    logOnce(why);
-
-    if (passiveFallback && !wentPassive && noPortSince.elapsed() >= PASSIVE_GRACE_MS)
-        goPassive();
-}
-
-void PiaPortSync::applyPort(int port, const QString &vpnIp) {
-    SettingsManager *SM = SettingsManager::getInstance();
     const string portStr = Util::toString(port);
+    const bool active = ClientManager::getInstance()->isActive();
+    const bool settingsMatch = SETTING(TCP_PORT) == port && SETTING(UDP_PORT) == port;
+    // In passive mode the client doesn't listen at all, so there is nothing
+    // to compare against.
+    const bool listening = !active ||
+            (ConnectionManager::getInstance()->getPort() == portStr &&
+             SearchManager::getInstance()->getPort() == portStr);
 
-    const bool portsChanged =
-            SETTING(TCP_PORT) != port ||
-            SETTING(UDP_PORT) != port ||
-            ConnectionManager::getInstance()->getPort() != portStr ||
-            SearchManager::getInstance()->getPort() != portStr;
-    const bool modeChanged =
-            SETTING(INCOMING_CONNECTIONS) != SettingsManager::INCOMING_DIRECT ||
-            BOOLSETTING(AUTO_DETECT_CONNECTION);
-    const bool ipChanged = !vpnIp.isEmpty() && SETTING(EXTERNAL_IP) != _tq(vpnIp);
+    const QString inUse = tr("forwarded port %1 is the TCP and UDP port.").arg(port);
 
-    const QString activeMsg = tr("forwarded port %1 is active%2.")
-            .arg(port)
-            .arg(vpnIp.isEmpty() ? QString() : tr(" (external IP %1)").arg(vpnIp));
-
-    if (!portsChanged && !modeChanged && !ipChanged) {
-        logOnce(activeMsg);
+    if (settingsMatch && listening) {
+        logOnce(inUse);
         return;
     }
 
-    // PIA forwards one port for TCP and UDP. Active mode with fixed ports is
-    // the only mode that fits; UPnP and auto-detect would fight this.
-    SM->set(SettingsManager::AUTO_DETECT_CONNECTION, false);
-    SM->set(SettingsManager::INCOMING_CONNECTIONS, SettingsManager::INCOMING_DIRECT);
+    SettingsManager *SM = SettingsManager::getInstance();
     SM->set(SettingsManager::TCP_PORT, port);
     SM->set(SettingsManager::UDP_PORT, port);
 
-    // The encrypted (TLS) port can't share the TCP port, and PIA forwards
-    // only one, so TLS stays unreachable from outside either way. Just keep
-    // it from colliding. The DHT port is UDP, so it can't share it either.
+    // The client can't open two listeners on one port: if the encrypted (TLS)
+    // or DHT port happens to equal the forwarded port, opening the ports
+    // would fail. Only in that case, move that one port up by one.
     const int spare = port < 65535 ? port + 1 : port - 1;
     if (SETTING(TLS_PORT) == port)
         SM->set(SettingsManager::TLS_PORT, spare);
     if (SETTING(DHT_PORT) == port)
         SM->set(SettingsManager::DHT_PORT, spare);
 
-    if (!vpnIp.isEmpty())
-        SM->set(SettingsManager::EXTERNAL_IP, _tq(vpnIp));
-
     SM->save();
 
-    restartSockets();
-    wentPassive = false;
-
-    const bool tcpOk = ConnectionManager::getInstance()->getPort() == portStr;
-    const bool udpOk = SearchManager::getInstance()->getPort() == portStr;
-
-    if (tcpOk && udpOk) {
-        log(tr("applied forwarded port %1 (TCP and UDP)%2; hubs updated.")
-            .arg(port)
-            .arg(vpnIp.isEmpty() ? QString() : tr(", external IP %1").arg(vpnIp)));
-        lastLogged = activeMsg; // don't repeat "is active" on the next poll
-    } else {
-        log(tr("set port %1, but the client is not listening on it (TCP %2, UDP %3). "
-               "Will retry.")
-            .arg(port)
-            .arg(tcpOk ? tr("ok") : tr("failed"))
-            .arg(udpOk ? tr("ok") : tr("failed")));
-    }
-}
-
-void PiaPortSync::goPassive() {
-    wentPassive = true;
-
-    if (SETTING(INCOMING_CONNECTIONS) == SettingsManager::INCOMING_FIREWALL_PASSIVE)
-        return;
-
-    SettingsManager *SM = SettingsManager::getInstance();
-    SM->set(SettingsManager::INCOMING_CONNECTIONS, SettingsManager::INCOMING_FIREWALL_PASSIVE);
-    SM->save();
-
-    ClientManager::getInstance()->infoUpdated();
-
-    log(tr("PIA has had no forwarded port for %1 seconds; switched to passive mode "
-           "until it returns.").arg(PASSIVE_GRACE_MS / 1000));
-}
-
-void PiaPortSync::restartSockets() {
-    // Same steps as MainWindow::startSocket(true), but errors go to the log
-    // instead of a message box, since nobody may be at the computer.
+    // Same steps as MainWindow::startSocket(true): re-open the ports (in the
+    // connection mode the user chose) and tell connected hubs. Errors go to
+    // the log instead of a message box, since nobody may be at the computer.
     ConnectivityManager::getInstance()->updateLast();
     try {
         ConnectivityManager::getInstance()->setup(true);
@@ -342,6 +249,27 @@ void PiaPortSync::restartSockets() {
         log(tr("could not open the %1 port.").arg(_q(e.getError())));
     }
     ClientManager::getInstance()->infoUpdated();
+
+    if (!active) {
+        log(tr("set the TCP and UDP port to PIA's forwarded port %1. Passive mode is "
+               "selected, so the client is not listening on it.").arg(port));
+        lastLogged = inUse;
+        return;
+    }
+
+    const bool tcpOk = ConnectionManager::getInstance()->getPort() == portStr;
+    const bool udpOk = SearchManager::getInstance()->getPort() == portStr;
+
+    if (tcpOk && udpOk) {
+        log(tr("set the TCP and UDP port to PIA's forwarded port %1; hubs updated.").arg(port));
+        lastLogged = inUse; // don't repeat "is the port" on the next check
+    } else {
+        log(tr("set port %1, but the client is not listening on it (TCP %2, UDP %3). "
+               "Will retry.")
+            .arg(port)
+            .arg(tcpOk ? tr("ok") : tr("failed"))
+            .arg(udpOk ? tr("ok") : tr("failed")));
+    }
 }
 
 void PiaPortSync::log(const QString &msg) {

@@ -38,7 +38,6 @@ protected:
 private slots:
     void slotToggleIncomming();
     void slotToggleOutgoing();
-    void slotPiaToggled(bool);
     void slotPiaBrowse();
 
 private:
@@ -48,7 +47,6 @@ private:
 
     // "PIA VPN" tab (built in code, see initPiaTab()).
     QCheckBox *pia_enabled;
-    QCheckBox *pia_passive;
     QLineEdit *pia_path;
     QSpinBox  *pia_poll;
 

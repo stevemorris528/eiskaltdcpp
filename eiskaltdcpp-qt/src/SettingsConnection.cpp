@@ -74,12 +74,9 @@ void SettingsConnection::initPiaTab(){
     vbox->addWidget(pia_enabled);
 
     QLabel *info = new QLabel(tr(
-        "While this is on, EiskaltDC++ asks PIA for its forwarded port and VPN IP and "
-        "uses them for active mode: TCP and UDP both listen on the forwarded port, the "
-        "external IP is set to the VPN IP, and connected hubs are told straight away. "
-        "PIA changes the port when it reconnects; this follows it.\n\n"
-        "PIA forwards a single port, so encrypted (TLS) transfers can't be reached "
-        "from outside; they will use passive mode.\n\n"
+        "While this is on, EiskaltDC++ asks PIA for its forwarded port and keeps the TCP "
+        "and UDP port on the Settings tab set to it, following it when PIA reconnects "
+        "and changes the port. All other connection settings stay as you set them.\n\n"
         "Turn on \"Enable Port Forwarding\" in PIA's settings."), tab);
     info->setWordWrap(true);
     vbox->addWidget(info);
@@ -101,9 +98,6 @@ void SettingsConnection::initPiaTab(){
 
     vbox->addLayout(form);
 
-    pia_passive = new QCheckBox(tr("Switch to passive mode if PIA has no forwarded port for a minute"), tab);
-    vbox->addWidget(pia_passive);
-
     QString found = PiaPortSync::findPiaCtl();
     QLabel *detected = new QLabel(found.isEmpty()
                                   ? tr("piactl was not found in the usual places; set its location above.")
@@ -117,23 +111,10 @@ void SettingsConnection::initPiaTab(){
     tabWidget->addTab(tab, tr("PIA VPN"));
 
     pia_enabled->setChecked(WBGET(WB_PIA_SYNC_ENABLED, false));
-    pia_passive->setChecked(WBGET(WB_PIA_SYNC_PASSIVE_FALLBACK, true));
     pia_path->setText(WSGET(WS_PIA_SYNC_PIACTL_PATH));
     pia_poll->setValue(qBound(3, WIGET(WI_PIA_SYNC_POLL_SECONDS, 10), 3600));
 
-    connect(pia_enabled, SIGNAL(toggled(bool)), this, SLOT(slotPiaToggled(bool)));
     connect(browse, SIGNAL(clicked()), this, SLOT(slotPiaBrowse()));
-
-    slotPiaToggled(pia_enabled->isChecked());
-}
-
-void SettingsConnection::slotPiaToggled(bool on){
-    // These are filled in from PIA while syncing; editing them would be undone.
-    const QString why = on ? tr("Set from PIA (see the PIA VPN tab)") : QString();
-    for (QWidget *w : QList<QWidget*>() << spinBox_TCP << spinBox_UDP << lineEdit_WANIP) {
-        w->setEnabled(!on);
-        w->setToolTip(why);
-    }
 }
 
 void SettingsConnection::slotPiaBrowse(){
@@ -145,7 +126,6 @@ void SettingsConnection::slotPiaBrowse(){
 
 void SettingsConnection::okPiaTab(){
     WBSET(WB_PIA_SYNC_ENABLED, pia_enabled->isChecked());
-    WBSET(WB_PIA_SYNC_PASSIVE_FALLBACK, pia_passive->isChecked());
     WSSET(WS_PIA_SYNC_PIACTL_PATH, pia_path->text().trimmed());
     WISET(WI_PIA_SYNC_POLL_SECONDS, pia_poll->value());
 
