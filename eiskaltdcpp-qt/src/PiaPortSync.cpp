@@ -227,16 +227,6 @@ void PiaPortSync::applyPort(int port) {
     SettingsManager *SM = SettingsManager::getInstance();
     SM->set(SettingsManager::TCP_PORT, port);
     SM->set(SettingsManager::UDP_PORT, port);
-
-    // The client can't open two listeners on one port: if the encrypted (TLS)
-    // or DHT port happens to equal the forwarded port, opening the ports
-    // would fail. Only in that case, move that one port up by one.
-    const int spare = port < 65535 ? port + 1 : port - 1;
-    if (SETTING(TLS_PORT) == port)
-        SM->set(SettingsManager::TLS_PORT, spare);
-    if (SETTING(DHT_PORT) == port)
-        SM->set(SettingsManager::DHT_PORT, spare);
-
     SM->save();
 
     // Same steps as MainWindow::startSocket(true): re-open the ports (in the
