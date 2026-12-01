@@ -51,7 +51,8 @@ jobs:
 
       - name: Build
         run: |
-          cmake --build build --parallel 2>&1 | tee build.log
+          # -k 0: keep going after a failure, so one run shows every error.
+          cmake --build build --parallel -- -k 0 2>&1 | tee build.log
           test ${PIPESTATUS[0]} -eq 0
 
       - name: Install and collect DLLs
@@ -77,17 +78,21 @@ jobs:
 
           ls "$dir"
 
-      # Puts the last compiler errors on the run's summary page, so they can be
-      # read without opening the full log.
+      # Puts the errors on the run's summary page, so they can be read without
+      # opening the full log. GitHub shows at most 10 per step, so several
+      # error lines are packed into each one.
       - name: Show errors
         if: failure()
         run: |
-          for f in configure.log build.log; do
-            [ -f "$f" ] || continue
-            grep -n -E 'error|Error|undefined reference|CMake Error|not found' "$f" \
-              | tail -n 25 | while IFS= read -r line; do
-                echo "::error title=$f::${line:0:900}"
-              done
+          {
+            [ -f configure.log ] && grep -E -A3 'CMake Error' configure.log
+            [ -f build.log ] && grep -E 'error:|undefined reference|ld returned|FAILED:' build.log \
+              | grep -v '^FAILED:' | awk '!seen[$0]++'
+          } | sed 's/%/%25/g' | cut -c1-400 | head -n 60 > errors.txt || true
+          split -l 6 errors.txt chunk.
+          for c in chunk.*; do
+            [ -s "$c" ] || continue
+            echo "::error title=build errors::$(paste -sd '\n' "$c" | sed ':a;N;$!ba;s/\n/%0A/g')"
           done
 
       - uses: actions/upload-artifact@v4
