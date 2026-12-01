@@ -3,7 +3,7 @@
 # Runs on every push (e.g. "Push origin" in GitHub Desktop) and can be run by
 # hand from the Actions tab ("Run workflow"). The finished program is attached
 # to the run as "EiskaltDCpp-windows-x64" - download it, unzip, and run
-# eiskaltdcpp-qt.exe from the unzipped folder.
+# EiskaltDC++.exe from the unzipped folder.
 
 name: Windows build
 
@@ -57,9 +57,15 @@ jobs:
 
       - name: Install and collect DLLs
         run: |
+          # If any command here fails, name it on the run's summary page.
+          trap 'echo "::error title=Install step failed::line $LINENO: $BASH_COMMAND"' ERR
+
           cmake --install build
-          exe=$(find dist -iname 'eiskaltdcpp-qt.exe' | head -1)
-          test -n "$exe"
+          exe=$(find dist -iname 'EiskaltDC++.exe' | head -1)
+          if [ -z "$exe" ]; then
+            echo "::error title=Program not found::$(find dist -iname '*.exe' | tr '\n' ' ')"
+            exit 1
+          fi
           dir=$(dirname "$exe")
           echo "Program: $exe"
 
